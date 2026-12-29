@@ -14,10 +14,17 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
       - name: Scaffold project & build APK
         run: |
           set -e
+          export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
+          export ANDROID_HOME="$ANDROID_SDK_ROOT"
+          CMDLINE_BIN=$(find "$ANDROID_SDK_ROOT/cmdline-tools" -maxdepth 2 -name sdkmanager 2>/dev/null | head -n 1 || true)
+          if [ -n "$CMDLINE_BIN" ]; then
+            yes | "$CMDLINE_BIN" --sdk_root="$ANDROID_SDK_ROOT" --licenses >/dev/null 2>&1 || true
+            "$CMDLINE_BIN" --sdk_root="$ANDROID_SDK_ROOT" "platforms;android-34" "build-tools;34.0.0" >/dev/null 2>&1 || true
+          fi
+
           mkdir -p app/src/main/java/com/berlin/app app/src/main/assets
 
           cat <<'EOF' > settings.gradle.kts
