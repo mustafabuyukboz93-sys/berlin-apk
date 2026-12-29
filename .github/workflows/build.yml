@@ -15,14 +15,142 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: android-actions/setup-android@v3
-      - name: Install Gradle CLI & build
+      - name: Scaffold project & build APK
         run: |
           set -e
+          mkdir -p app/src/main/java/com/berlin/app app/src/main/assets
+
+          cat <<'EOF' > settings.gradle.kts
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }
+          rootProject.name = "BERLIN"
+          include(":app")
+          EOF
+
+          cat <<'EOF' > gradle.properties
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          EOF
+
+          cat <<'EOF' > build.gradle.kts
+          plugins {
+            id("com.android.application") version "8.5.2" apply false
+            id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+
+          cat <<'EOF' > app/build.gradle.kts
+          plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
+          android {
+            namespace = "com.berlin.app"
+            compileSdk = 34
+            defaultConfig { applicationId = "com.berlin.app"; minSdk = 24; targetSdk = 34; versionCode = 1; versionName = "2.0" }
+            compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+            kotlinOptions { jvmTarget = "17" }
+          }
+          dependencies { implementation("androidx.core:core-ktx:1.13.1"); implementation("androidx.appcompat:appcompat:1.7.0") }
+          EOF
+
+          cat <<'EOF' > app/src/main/AndroidManifest.xml
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET" />
+            <uses-permission android:name="android.permission.RECORD_AUDIO" />
+            <uses-permission android:name="android.permission.SET_ALARM" />
+            <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+            <application android:label="BERLIN" android:theme="@style/Theme.AppCompat.DayNight.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN" />
+                  <category android:name="android.intent.category.LAUNCHER" />
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+
+          cat <<'EOF' > app/src/main/java/com/berlin/app/MainActivity.kt
+          package com.berlin.app
+          import android.annotation.SuppressLint
+          import android.os.Bundle
+          import android.webkit.*
+          import androidx.appcompat.app.AppCompatActivity
+          class MainActivity : AppCompatActivity() {
+            @SuppressLint("SetJavaScriptEnabled")
+            override fun onCreate(savedInstanceState: Bundle?) {
+              super.onCreate(savedInstanceState)
+              val wv = WebView(this)
+              wv.settings.javaScriptEnabled = true
+              wv.settings.domStorageEnabled = true
+              wv.webChromeClient = object : WebChromeClient() {
+                override fun onPermissionRequest(r: PermissionRequest?) { r?.grant(r.resources) }
+              }
+              wv.addJavascriptInterface(BerlinBridge(this), "BerlinBridge")
+              wv.loadUrl("file:///android_asset/index.html")
+              setContentView(wv)
+            }
+          }
+          EOF
+
+          cat <<'EOF' > app/src/main/java/com/berlin/app/BerlinBridge.kt
+          package com.berlin.app
+          import android.content.*
+          import android.net.Uri
+          import android.provider.AlarmClock
+          import android.webkit.JavascriptInterface
+          import android.widget.Toast
+          class BerlinBridge(private val context: Context) {
+            @JavascriptInterface fun setAlarm(h: Int, m: Int, msg: String = "BERLIN") {
+              context.startActivity(Intent(AlarmClock.ACTION_SET_ALARM).apply {
+                putExtra(AlarmClock.EXTRA_HOUR, h); putExtra(AlarmClock.EXTRA_MINUTES, m)
+                putExtra(AlarmClock.EXTRA_MESSAGE, msg); addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+              })
+            }
+            @JavascriptInterface fun openYouTube(q: String) {
+              val u = if (q.startsWith("http")) Uri.parse(q) else Uri.parse("https://www.youtube.com/results?search_query=" + Uri.encode(q))
+              context.startActivity(Intent(Intent.ACTION_VIEW, u).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+            @JavascriptInterface fun openApp(pkg: String) {
+              context.packageManager.getLaunchIntentForPackage(pkg)?.let {
+                it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); context.startActivity(it)
+              }
+            }
+            @JavascriptInterface fun dialNumber(num: String) {
+              context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$num")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+            @JavascriptInterface fun toast(msg: String) {
+              android.os.Handler(context.mainLooper).post { Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
+            }
+          }
+          EOF
+
+          cat <<'EOF' > app/src/main/assets/index.html
+          <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BERLIN</title></head>
+          <body style="background:#0f1115;color:#eef2f7;font-family:sans-serif;padding:16px">
+          <h3>BERLIN</h3>
+          <input id="k" type="password" placeholder="Gemini API Key" style="width:70%;padding:8px">
+          <button onclick="localStorage.setItem('k',k.value)">Kaydet</button><br><br>
+          <input id="t" placeholder="Komut yaz..." style="width:70%;padding:8px">
+          <button onclick="send()">Gönder</button>
+          <pre id="o" style="white-space:pre-wrap"></pre>
+          <script>
+          k.value = localStorage.getItem('k') || '';
+          async function send(){
+            const key = localStorage.getItem('k') || '';
+            const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=' + encodeURIComponent(key), {
+              method:'POST', headers:{'Content-Type':'application/json'},
+              body:JSON.stringify({contents:[{parts:[{text:t.value}]}]})
+            });
+            const d = await r.json();
+            o.textContent = d?.candidates?.[0]?.content?.parts?.[0]?.text || d?.error?.message || 'Hata';
+          }
+          </script></body></html>
+          EOF
+
           GRADLE_VER="8.7"
           curl -fsSL "https://services.gradle.org/distributions/gradle-${GRADLE_VER}-bin.zip" -o /tmp/gradle.zip
           unzip -q /tmp/gradle.zip -d /opt/gradle
-          export PATH="/opt/gradle/gradle-${GRADLE_VER}/bin:$PATH"
-          gradle assembleDebug --stacktrace
+          /opt/gradle/gradle-${GRADLE_VER}/bin/gradle assembleDebug --stacktrace
       - uses: actions/upload-artifact@v4
         with:
           name: Berlin-Standalone-APK
